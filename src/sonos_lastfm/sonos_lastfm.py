@@ -405,40 +405,35 @@ class SonosScrobbler:
             track_to_scrobble = self.pending_tracks[0]
 
             # Check Last.fm API to see if the track was already scrobbled (e.g. by Spotify directly)
-            already_scrobbled = False
             try:
                 user = self.network.get_authenticated_user()
-                recent_tracks = user.get_recent_tracks(limit=50)
+                recent_tracks = user.get_recent_tracks(limit=1)
 
-                for rt in recent_tracks:
-                    # Check if artist and title match, and timestamp is reasonably close (within 30 mins)
-                    if (
-                        rt.track.artist.name.lower() == track_to_scrobble["artist"].lower()
-                        and rt.track.title.lower() == track_to_scrobble["title"].lower()
-                        and abs(int(rt.timestamp) - track_to_scrobble["scrobble_timestamp"]) < 1800
-                    ):
-                        already_scrobbled = True
+                if recent_tracks and recent_tracks[0].timestamp:
+                    last_fm_timestamp = int(recent_tracks[0].timestamp)
+                    # If the local track is older than the last track on Last.fm,
+                    # it means Spotify (or another client) has already synced newer tracks.
+                    if track_to_scrobble["scrobble_timestamp"] < last_fm_timestamp:
+                        custom_print(
+                            "Detected newer tracks on Last.fm. "
+                            "Clearing pending queue to prevent duplicate scrobbles.",
+                        )
+                        self.pending_tracks.clear()
                         break
             except (pylast.PylastError, OSError):
                 logger.exception("Error checking recent tracks on Last.fm")
                 break
 
             try:
-                if already_scrobbled:
-                    custom_print(
-                        f"Skipping (already scrobbled): "
-                        f"{track_to_scrobble['artist']} - {track_to_scrobble['title']}",
-                    )
-                else:
-                    self.network.scrobble(
-                        artist=track_to_scrobble["artist"],
-                        title=track_to_scrobble["title"],
-                        timestamp=track_to_scrobble["scrobble_timestamp"],
-                        album=track_to_scrobble.get("album", ""),
-                    )
-                    custom_print(
-                        f"Scrobbled: {track_to_scrobble['artist']} - {track_to_scrobble['title']}",
-                    )
+                self.network.scrobble(
+                    artist=track_to_scrobble["artist"],
+                    title=track_to_scrobble["title"],
+                    timestamp=track_to_scrobble["scrobble_timestamp"],
+                    album=track_to_scrobble.get("album", ""),
+                )
+                custom_print(
+                    f"Scrobbled: {track_to_scrobble['artist']} - {track_to_scrobble['title']}",
+                )
 
                 self.pending_tracks.pop(0)
             except (pylast.PylastError, OSError):
