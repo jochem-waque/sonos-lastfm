@@ -55,7 +55,7 @@ def _load_cli_module(monkeypatch):
                 def __enter__(self_inner):
                     return self_inner
 
-                def __exit__(self_inner, exc_type, exc, tb):  # noqa: ANN001, ANN201
+                def __exit__(self_inner, exc_type, exc, tb):  # noqa: ANN001
                     return False
 
                 def update(self_inner, *args, **kwargs):  # noqa: ANN002, ANN003
