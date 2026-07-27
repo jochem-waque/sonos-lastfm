@@ -26,7 +26,7 @@ def _load_sonos_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "pylast", pylast_mod)
 
     soco_mod = types.ModuleType("soco")
-    soco_mod.discover = lambda: []
+    soco_mod.discover = list
     soco_mod.SoCo = object
     monkeypatch.setitem(sys.modules, "soco", soco_mod)
 

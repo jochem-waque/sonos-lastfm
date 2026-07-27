@@ -94,6 +94,7 @@ class SonosScrobbler:
         self.currently_playing_file: Final[Path] = (
             self.data_dir / "currently_playing.json"
         )
+        self.pending_tracks_file: Final[Path] = self.data_dir / "pending_tracks.json"
 
         # Create data directory if it doesn't exist
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -125,11 +126,58 @@ class SonosScrobbler:
             self.currently_playing_file,
             {},
         )
+        self.pending_tracks: list[dict[str, Any]] = self.load_json_list(
+            self.pending_tracks_file,
+            [],
+        )
         self.previous_tracks: dict[str, dict[str, Any]] = {}
 
         # Initialize Sonos discovery
         self.speakers: list[SoCo] = []
         self.discover_speakers()
+
+    @staticmethod
+    def load_json_list(
+        file_path: Path,
+        default_value: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Load JSON data from file or return default value if file doesn't exist.
+
+        Args:
+            file_path: Path to the JSON file
+            default_value: Value to return if file doesn't exist or is invalid
+
+        Returns:
+            The loaded JSON data or default value
+        """
+        try:
+            if file_path.exists():
+                with file_path.open(encoding="utf-8") as f:
+                    data = json.load(f)
+                    if not isinstance(data, list):
+                        logger.warning(
+                            "Invalid JSON data in %s: not a list",
+                            file_path,
+                        )
+                        return default_value
+                    return cast("list[dict[str, Any]]", data)
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Error loading %s", file_path)
+        return default_value
+
+    @staticmethod
+    def save_json_list(file_path: Path, data: list[dict[str, Any]]) -> None:
+        """Save list data to JSON file.
+
+        Args:
+            file_path: Path to save the JSON file
+            data: Data to save
+        """
+        try:
+            with file_path.open("w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except OSError:
+            logger.exception("Error saving %s", file_path)
 
     @staticmethod
     def load_json(
@@ -339,23 +387,61 @@ class SonosScrobbler:
         Args:
             track_info: Information about the track to scrobble
         """
-        try:
-            self.network.scrobble(
-                artist=track_info["artist"],
-                title=track_info["title"],
-                timestamp=int(time.time()),
-                album=track_info.get("album", ""),
-            )
+        track_info_with_time = track_info.copy()
+        track_info_with_time["scrobble_timestamp"] = int(time.time())
+        self.pending_tracks.append(track_info_with_time)
 
-            # Update last scrobbled time
-            track_id: str = f"{track_info['artist']}-{track_info['title']}"
-            self.last_scrobbled[track_id] = datetime.now(timezone.utc).isoformat()
-            self.save_json(self.last_scrobbled_file, self.last_scrobbled)
+        # Update last scrobbled time
+        track_id: str = f"{track_info['artist']}-{track_info['title']}"
+        self.last_scrobbled[track_id] = datetime.now(timezone.utc).isoformat()
+        self.save_json(self.last_scrobbled_file, self.last_scrobbled)
 
-            custom_print(f"Scrobbled: {track_info['artist']} - {track_info['title']}")
-        except (pylast.PylastError, OSError):
-            logger.exception("Error scrobbling track")
-            custom_print("Error scrobbling track", "ERROR")
+        custom_print(
+            f"Queued for scrobbling: {track_info['artist']} - {track_info['title']} "
+            f"(Queue size: {len(self.pending_tracks)})",
+        )
+
+        while len(self.pending_tracks) > 50:
+            track_to_scrobble = self.pending_tracks[0]
+
+            # Check Last.fm API to see if the track was already scrobbled (e.g. by Spotify directly)
+            try:
+                user = self.network.get_authenticated_user()
+                recent_tracks = user.get_recent_tracks(limit=1)
+
+                if recent_tracks and recent_tracks[0].timestamp:
+                    last_fm_timestamp = int(recent_tracks[0].timestamp)
+                    # If the local track is older than the last track on Last.fm,
+                    # it means Spotify (or another client) has already synced newer tracks.
+                    if track_to_scrobble["scrobble_timestamp"] < last_fm_timestamp:
+                        custom_print(
+                            "Detected newer tracks on Last.fm. "
+                            "Clearing pending queue to prevent duplicate scrobbles.",
+                        )
+                        self.pending_tracks.clear()
+                        break
+            except (pylast.PylastError, OSError):
+                logger.exception("Error checking recent tracks on Last.fm")
+                break
+
+            try:
+                self.network.scrobble(
+                    artist=track_to_scrobble["artist"],
+                    title=track_to_scrobble["title"],
+                    timestamp=track_to_scrobble["scrobble_timestamp"],
+                    album=track_to_scrobble.get("album", ""),
+                )
+                custom_print(
+                    f"Scrobbled: {track_to_scrobble['artist']} - {track_to_scrobble['title']}",
+                )
+
+                self.pending_tracks.pop(0)
+            except (pylast.PylastError, OSError):
+                logger.exception("Error scrobbling track")
+                custom_print("Error scrobbling track", "ERROR")
+                break
+
+        self.save_json_list(self.pending_tracks_file, self.pending_tracks)
 
     def _process_speaker(
         self,
